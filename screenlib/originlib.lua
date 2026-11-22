@@ -1,5 +1,5 @@
 --[[ ==========================================================================
-                                 originLIB v5.6
+                                 originLIB v5.9
                   UI-библиотека для Roblox: окна, вкладки, элементы,
                   уведомления, темы и автоматическая очистка ресурсов
      ==========================================================================
@@ -24,6 +24,28 @@
     -- Пример с остальными элементами — в самом низу файла (закомментирован).
 
   ИСТОРИЯ ИЗМЕНЕНИЙ
+
+  v5.9
+    [FEATURE] Стили: список Style в настройках, стили лежат в styles.lua
+              (Original и M3 Expressive). Для origin lib стиль задаёт цвета
+              Background, TopBar, Element и радиус. API: SetStyle, GetStyle,
+              GetStyles, OnStyleChange, RegisterStyle, LoadStyles. Ключ
+              конфига style.
+
+  v5.8
+    [FEATURE] Безопасная зона: окно возвращается внутрь зоны, если его
+              отпустили за краем. Зона двигается и меняет размер по сетке 5%,
+              настраивается в GUI Settings (ключи keeponscreen, safezone
+              в общем конфиге).
+    [FEATURE] Режим стримера как флаг для скриптов: originLIB:SetStreamerMode,
+              GetStreamerMode, OnStreamerMode, Mask. В самом меню скрывать
+              нечего, ника и аватарки здесь нет.
+
+  v5.7
+    [FEATURE] Общие функции из functions.lua (tab:BindButton и другие),
+              файл общий с origin new. См. блок ОБЩИЕ ФУНКЦИИ внизу файла.
+    [FEATURE] Keybind: возвращает SetKey, четвёртый параметр onChange,
+              клавиша Unknown показывается как None.
 
   v5.6
     [FEATURE] Выбор библиотеки интерфейса в GUI Settings ("UI lib":
@@ -107,7 +129,7 @@ local GLASS_WINDOW_TRANSPARENCY = 0.5  -- прозрачность фона ок
 local GLASS_DISTANCE = 0.001           -- отступ парта от плоскости камеры (studs)
 
 local originLIB = {
-    Version = "5.6",
+    Version = "5.9",
     Name = "origin lib",
     Windows = {},            -- все живые окна (для UnloadAll / многооконности)
     GlobalUnloadTasks = {},  -- таски, зарегистрированные через originLIB:OnUnload
@@ -184,6 +206,58 @@ local function cfgSetLib(name)
         ok = true
     end)
     return ok
+end
+
+-- Читает любой ключ из общего конфига (строка или nil).
+local function cfgGetKey(key)
+    local result
+    pcall(function()
+        if readfile and isfile and isfile(CFG_FILE) then
+            for line in (readfile(CFG_FILE) .. "\n"):gmatch("(.-)\r?\n") do
+                local k, value = line:match("^%s*([%w_]+)%s*:%s*(.-)%s*$")
+                if k and k:lower() == key:lower() then result = value:gsub("%s+%(.*%)%s*$", "") end
+            end
+        end
+    end)
+    return result
+end
+
+-- Меняет одну строку конфига, остальные остаются как были.
+local function cfgSetKey(key, value)
+    pcall(function()
+        if not writefile then return end
+        local lines, found = {}, false
+        if readfile and isfile and isfile(CFG_FILE) then
+            for line in (readfile(CFG_FILE) .. "\n"):gmatch("(.-)\r?\n") do
+                if line ~= "" then
+                    local k = line:match("^%s*([%w_]+)%s*:")
+                    if k and k:lower() == key:lower() then
+                        line = key .. ":" .. tostring(value)
+                        found = true
+                    end
+                    lines[#lines + 1] = line
+                end
+            end
+        end
+        if not found then lines[#lines + 1] = key .. ":" .. tostring(value) end
+        writefile(CFG_FILE, table.concat(lines, "\n") .. "\n")
+    end)
+end
+
+local function cfgBool(raw, default)
+    if raw == nil then return default end
+    raw = tostring(raw):lower()
+    if raw == "true" or raw == "yes" or raw == "1" or raw == "on" then return true end
+    if raw == "false" or raw == "no" or raw == "0" or raw == "off" then return false end
+    return default
+end
+
+-- "x,y,w,h" из конфига (безопасная зона). Возвращает четыре числа или nil.
+local function parseZone(raw)
+    if type(raw) ~= "string" then return nil end
+    local a, b, c, d = raw:match("^%s*(-?%d+%.?%d*)%s*,%s*(-?%d+%.?%d*)%s*,%s*(-?%d+%.?%d*)%s*,%s*(-?%d+%.?%d*)%s*$")
+    if not a then return nil end
+    return tonumber(a), tonumber(b), tonumber(c), tonumber(d)
 end
 
 -- Возвращает сохранённый выбор ("origin lib" или "origin new"), либо nil.
@@ -331,14 +405,20 @@ local function tween(object, properties, duration)
 end
 
 local function protectUI(gui)
-    if syn and syn.protect_gui then
-        syn.protect_gui(gui)
-        gui.Parent = CoreGui
-    elseif gethui then
-        gui.Parent = gethui()
-    else
-        gui.Parent = CoreGui
+    -- Порядок: gethui, затем CoreGui, затем PlayerGui. На слабых executor-ах
+    -- нет gethui или нет доступа к CoreGui, тогда интерфейс уходит в PlayerGui.
+    pcall(function()
+        if syn and syn.protect_gui then syn.protect_gui(gui) end
+    end)
+    local function try(getParent)
+        local ok, parent = pcall(getParent)
+        if not ok or typeof(parent) ~= "Instance" then return false end
+        local set = pcall(function() gui.Parent = parent end)
+        return set and gui.Parent == parent
     end
+    if gethui and try(gethui) then return end
+    if try(function() return CoreGui end) then return end
+    try(function() return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5) end)
 end
 
 -- Безопасный вызов пользовательского колбэка: ошибка в нём не должна ронять UI
@@ -1017,7 +1097,9 @@ function originLIB:Window(config)
 
     track(UserInputService.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local state = window.DragState
             window.DragState = nil
+            if state and state.Release then safeCall(state.Release) end
         end
     end))
 
@@ -1058,7 +1140,8 @@ function originLIB:Window(config)
                         dragStartFramePos.X.Scale, dragStartFramePos.X.Offset + delta.X,
                         dragStartFramePos.Y.Scale, dragStartFramePos.Y.Offset + delta.Y
                     )
-                end
+                end,
+                Release = function() window:KeepOnScreen(true) end,
             }
         end
     end))
@@ -1075,7 +1158,8 @@ function originLIB:Window(config)
                     local newY = math.max(250, startSize.Y + delta.Y)
                     currentSize = Vector2.new(newX, newY)
                     MainFrame.Size = UDim2.new(0, currentSize.X, 0, currentSize.Y)
-                end
+                end,
+                Release = function() window:KeepOnScreen(true) end,
             }
         end
     end))
@@ -1088,6 +1172,7 @@ function originLIB:Window(config)
         else
             if allowResizeSetting then ResizeHandle.Visible = true end
             tween(MainFrame, {Size = UDim2.new(0, currentSize.X, 0, currentSize.Y)})
+            task.delay(0.25, function() window:KeepOnScreen(true) end)
         end
     end)
 
@@ -1111,10 +1196,14 @@ function originLIB:Window(config)
 
     function window:Toggle()
         MainFrame.Visible = not MainFrame.Visible
+        if MainFrame.Visible then window:KeepOnScreen(false) end
     end
 
     window.ScreenGui = ScreenGui
     window.MainFrame = MainFrame
+    ScreenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        window:KeepOnScreen(false)
+    end)
     window.TabScroll = TabScroll
     window.PagesFolder = PagesFolder
     window.ResizeHandle = ResizeHandle
@@ -1382,6 +1471,7 @@ function WindowClass:BuildSettingsTab()
     end)
 
     settingsTab:Slider("Corner Radius", 0, 12, 6, function(val)
+        self._radius = val
         for _, corner in ipairs(self.ThemeElements.Corners) do
             corner.CornerRadius = UDim.new(0, val)
         end
@@ -1401,6 +1491,90 @@ function WindowClass:BuildSettingsTab()
             originLIB:Notify({ Title = "UI lib", Content = RESTART_MESSAGE, Duration = 5 })
         end
     end)
+
+    settingsTab:Section("Style")
+
+    -- Стиль общий для всех окон: из конфига его берёт первое окно, следующие
+    -- окна применяют уже выбранный.
+    if not originLIB._styleInit then
+        originLIB._styleInit = true
+        local wanted = cfgGetKey("style")
+        if wanted and originLIB.Styles[wanted] then
+            originLIB._styleName = wanted
+        elseif wanted then
+            warn("[origin lib] style \"" .. tostring(wanted) .. "\" was not found, using " .. originLIB._styleName)
+        end
+    end
+    if originLIB._styleName ~= "Original" then self:ApplyStyle(originLIB._styleName) end
+
+    settingsTab:Dropdown("Style", originLIB:GetStyles(), originLIB._styleName, function(selected)
+        originLIB:SetStyle(selected)
+        cfgSetKey("style", selected)
+    end)
+
+    settingsTab:Section("Window position")
+
+    local savedKeep = cfgBool(cfgGetKey("keeponscreen"), true)
+    local savedX, savedY, savedW, savedH = parseZone(cfgGetKey("safezone"))
+    self:SetKeepOnScreen(savedKeep)
+    if savedX then self:SetSafeZone(savedX, savedY, savedW, savedH, true) end
+
+    settingsTab:Toggle("Keep Window On Screen", savedKeep, function(state)
+        self:SetKeepOnScreen(state)
+        cfgSetKey("keeponscreen", tostring(state))
+    end)
+
+    local zoneInfo = settingsTab:Label("")
+    local function refreshZoneInfo()
+        local x, y, w, h = self:GetSafeZone()
+        zoneInfo.Text = string.format("Safe zone: left %d%%, top %d%%, size %d%% x %d%%", x, y, w, h)
+    end
+    refreshZoneInfo()
+    self._onZoneChanged = function(x, y, w, h)
+        refreshZoneInfo()
+        cfgSetKey("safezone", table.concat({ x, y, w, h }, ","))
+    end
+
+    settingsTab:Toggle("Show Safe Zone Grid", false, function(state)
+        self:ShowSafeZone(state)
+    end)
+
+    local function zoneButton(label, action)
+        settingsTab:Button(label, function()
+            action()
+            self:FlashSafeZone(2.5)
+        end)
+    end
+    zoneButton("Move Zone Up", function() self:MoveSafeZone(0, -1) end)
+    zoneButton("Move Zone Down", function() self:MoveSafeZone(0, 1) end)
+    zoneButton("Move Zone Left", function() self:MoveSafeZone(-1, 0) end)
+    zoneButton("Move Zone Right", function() self:MoveSafeZone(1, 0) end)
+    zoneButton("Make Zone Bigger", function() self:ResizeSafeZone(1, 1) end)
+    zoneButton("Make Zone Smaller", function() self:ResizeSafeZone(-1, -1) end)
+    zoneButton("Reset Zone", function() self:ResetSafeZone() end)
+
+    settingsTab:Section("Streamer")
+
+    -- Режим стримера общий для всех окон: значение из конфига берёт только
+    -- первое окно, следующие окна показывают то, что уже включено.
+    if not originLIB._streamerInit then
+        originLIB._streamerInit = true
+        local savedName = cfgGetKey("streamername")
+        if savedName then originLIB:SetStreamerName(savedName) end
+        originLIB:SetStreamerMode(cfgBool(cfgGetKey("streamermode"), false))
+    end
+    local savedStreamer = originLIB._streamer
+
+    settingsTab:Toggle("Streamer Mode", savedStreamer, function(state)
+        originLIB:SetStreamerMode(state)
+        cfgSetKey("streamermode", tostring(state))
+    end)
+
+    local nameBox = settingsTab:TextBox("Hidden Name", "Streamer", function(name)
+        originLIB:SetStreamerName(name)
+        cfgSetKey("streamername", originLIB:GetStreamerName())
+    end)
+    if nameBox and nameBox.Text ~= nil then nameBox.Text = originLIB:GetStreamerName() end
 
     settingsTab:Section("Курсор")
 
@@ -1511,6 +1685,7 @@ function WindowClass:Tab(name, layoutOrder)
     BtnCorner.CornerRadius = UDim.new(0, 6)
     BtnCorner.Parent = TabBtn
     table.insert(self.ThemeElements.Corners, BtnCorner)
+    if self._radius then BtnCorner.CornerRadius = UDim.new(0, self._radius) end
 
     -- Акцентная полоска слева, показывающая активную вкладку (вместо только
     -- смены фона) — плавно "выезжает" при активации, задвигается при уходе.
@@ -1625,6 +1800,7 @@ function TabClass:Button(text, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Btn
     table.insert(self.Window.ThemeElements.Corners, Corner)
+    if self.Window._radius then Corner.CornerRadius = UDim.new(0, self.Window._radius) end
 
     addHover(Btn, function() return self.Window.Theme.Element end)
 
@@ -1652,6 +1828,7 @@ function TabClass:Toggle(text, default, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(self.Window.ThemeElements.Corners, Corner)
+    if self.Window._radius then Corner.CornerRadius = UDim.new(0, self.Window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.7, 0, 1, 0)
@@ -1731,6 +1908,7 @@ function TabClass:Slider(text, min, max, default, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(self.Window.ThemeElements.Corners, Corner)
+    if self.Window._radius then Corner.CornerRadius = UDim.new(0, self.Window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.6, 0, 0.5, 0)
@@ -1829,6 +2007,7 @@ function TabClass:TextBox(text, placeholder, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(self.Window.ThemeElements.Corners, Corner)
+    if self.Window._radius then Corner.CornerRadius = UDim.new(0, self.Window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.5, 0, 1, 0)
@@ -1864,7 +2043,7 @@ function TabClass:TextBox(text, placeholder, callback)
 end
 
 -- ---------- Keybind ----------
-function TabClass:Keybind(text, defaultKey, callback)
+function TabClass:Keybind(text, defaultKey, callback, onChange)
     local currentKey = defaultKey or Enum.KeyCode.RightControl
     local window = self.Window
 
@@ -1878,6 +2057,7 @@ function TabClass:Keybind(text, defaultKey, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(window.ThemeElements.Corners, Corner)
+    if window._radius then Corner.CornerRadius = UDim.new(0, window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.6, 0, 1, 0)
@@ -1912,6 +2092,7 @@ function TabClass:Keybind(text, defaultKey, callback)
         [Enum.KeyCode.LeftControl] = "Control", [Enum.KeyCode.RightControl] = "Control",
         [Enum.KeyCode.LeftShift] = "Shift", [Enum.KeyCode.RightShift] = "Shift",
         [Enum.KeyCode.LeftAlt] = "Alt", [Enum.KeyCode.RightAlt] = "Alt",
+        [Enum.KeyCode.Unknown] = "None",
     }
     local function friendlyKeyName(key)
         return FRIENDLY_NAMES[key] or key.Name
@@ -1956,6 +2137,14 @@ function TabClass:Keybind(text, defaultKey, callback)
 
     registerKey(currentKey)
 
+    local function setKey(newKey)
+        unregisterKey(currentKey)
+        currentKey = newKey
+        registerKey(currentKey)
+        BindBtn.Text = friendlyKeyName(currentKey)
+        safeCall(onChange, currentKey)
+    end
+
     BindBtn.MouseButton1Click:Connect(function()
         if window.ListeningKeybind then
             -- если уже что-то слушаем (в т.ч. этот же элемент) — отменяем
@@ -1964,10 +2153,7 @@ function TabClass:Keybind(text, defaultKey, callback)
         BindBtn.Text = "Press key..."
         window.ListeningKeybind = {
             Bind = function(newKey)
-                unregisterKey(currentKey)
-                currentKey = newKey
-                registerKey(currentKey)
-                BindBtn.Text = friendlyKeyName(currentKey)
+                setKey(newKey)
             end,
             Cancel = function()
                 BindBtn.Text = friendlyKeyName(currentKey)
@@ -1976,7 +2162,8 @@ function TabClass:Keybind(text, defaultKey, callback)
     end)
 
     return {
-        GetKey = function() return currentKey end
+        GetKey = function() return currentKey end,
+        SetKey = setKey,
     }
 end
 
@@ -1997,6 +2184,7 @@ function TabClass:ColorPicker(text, defaultColor, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(window.ThemeElements.Corners, Corner)
+    if window._radius then Corner.CornerRadius = UDim.new(0, window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.6, 0, 0, 32)
@@ -2153,6 +2341,7 @@ function TabClass:Dropdown(text, options, default, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(window.ThemeElements.Corners, Corner)
+    if window._radius then Corner.CornerRadius = UDim.new(0, window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.5, 0, 0, 32)
@@ -2302,6 +2491,7 @@ function TabClass:MultiDropdown(text, options, defaults, callback)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(window.ThemeElements.Corners, Corner)
+    if window._radius then Corner.CornerRadius = UDim.new(0, window._radius) end
 
     local Label = Instance.new("TextLabel")
     Label.Size = UDim2.new(0.4, 0, 0, 32)
@@ -2443,6 +2633,7 @@ function TabClass:Paragraph(title, content)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(self.Window.ThemeElements.Corners, Corner)
+    if self.Window._radius then Corner.CornerRadius = UDim.new(0, self.Window._radius) end
 
     local TitleLabel = Instance.new("TextLabel")
     TitleLabel.Size = UDim2.new(1, -20, 0, 20)
@@ -2513,6 +2704,7 @@ function TabClass:Notice(text, color)
     Corner.CornerRadius = UDim.new(0, 6)
     Corner.Parent = Frame
     table.insert(window.ThemeElements.Corners, Corner)
+    if window._radius then Corner.CornerRadius = UDim.new(0, window._radius) end
 
     local Stroke = Instance.new("UIStroke")
     Stroke.Color = color
@@ -2584,6 +2776,457 @@ function TabClass:Divider()
     Line.BorderSizePixel = 0
     Line.Parent = Holder
 end
+
+-- ==========================================
+-- БЕЗОПАСНАЯ ЗОНА ОКНА
+-- Если окно отпустили за краем зоны, оно плавно возвращается внутрь. Зона
+-- задаётся в процентах экрана с шагом 5 (по сетке): x, y слева сверху, w, h
+-- размер. По умолчанию это весь экран, значит окно не уходит за край.
+-- Через окно: window:SetKeepOnScreen(bool), window:SetSafeZone(x, y, w, h),
+-- window:MoveSafeZone(dx, dy), window:ResizeSafeZone(dw, dh) (в шагах сетки),
+-- window:ResetSafeZone(), window:ShowSafeZone(bool), window:KeepOnScreen().
+-- Отображение, размер окна и сдвиг зависят от библиотеки и лежат в
+-- _screenSize, _windowRect и _shiftWindow.
+-- ==========================================
+local ZONE_STEP, ZONE_MIN = 5, 30
+
+local function zoneSnap(value)
+    return math.floor(value / ZONE_STEP + 0.5) * ZONE_STEP
+end
+
+function WindowClass:GetKeepOnScreen()
+    return self._keepOnScreen ~= false
+end
+
+function WindowClass:GetSafeZone()
+    local zone = self._zone
+    if not zone then return 0, 0, 100, 100 end
+    return zone.x, zone.y, zone.w, zone.h
+end
+
+function WindowClass:SetSafeZone(x, y, w, h, silent)
+    w = math.clamp(zoneSnap(tonumber(w) or 100), ZONE_MIN, 100)
+    h = math.clamp(zoneSnap(tonumber(h) or 100), ZONE_MIN, 100)
+    x = math.clamp(zoneSnap(tonumber(x) or 0), 0, 100 - w)
+    y = math.clamp(zoneSnap(tonumber(y) or 0), 0, 100 - h)
+    self._zone = { x = x, y = y, w = w, h = h }
+    self:_updateZoneOverlay()
+    self:KeepOnScreen(true)
+    if not silent and self._onZoneChanged then
+        self._onZoneChanged(x, y, w, h)
+    end
+end
+
+function WindowClass:SetKeepOnScreen(state)
+    self._keepOnScreen = state ~= false
+    if self._keepOnScreen then self:KeepOnScreen(true) end
+end
+
+function WindowClass:MoveSafeZone(dx, dy)
+    local x, y, w, h = self:GetSafeZone()
+    self:SetSafeZone(x + (dx or 0) * ZONE_STEP, y + (dy or 0) * ZONE_STEP, w, h)
+end
+
+-- Размер меняется от левого верхнего угла, зона не выходит за экран.
+function WindowClass:ResizeSafeZone(dw, dh)
+    local x, y, w, h = self:GetSafeZone()
+    self:SetSafeZone(x, y, w + (dw or 0) * ZONE_STEP, h + (dh or 0) * ZONE_STEP)
+end
+
+function WindowClass:ResetSafeZone()
+    self:SetSafeZone(0, 0, 100, 100)
+end
+
+-- Возвращает окно внутрь зоны. Окно больше зоны ставится по центру зоны.
+function WindowClass:KeepOnScreen(animate)
+    if self._keepOnScreen == false then return end
+    local gw, gh = self:_screenSize()
+    if gw <= 0 or gh <= 0 then return end
+    local left, top, width, height = self:_windowRect()
+    local x, y, w, h = self:GetSafeZone()
+    local zoneLeft, zoneTop = x / 100 * gw, y / 100 * gh
+    local zoneW, zoneH = w / 100 * gw, h / 100 * gh
+
+    local function fit(pos, size, zonePos, zoneSize)
+        if size >= zoneSize then return zonePos + (zoneSize - size) / 2 end
+        return math.clamp(pos, zonePos, zonePos + zoneSize - size)
+    end
+
+    local dx = fit(left, width, zoneLeft, zoneW) - left
+    local dy = fit(top, height, zoneTop, zoneH) - top
+    if math.abs(dx) < 0.5 and math.abs(dy) < 0.5 then return end
+    self:_shiftWindow(dx, dy, animate)
+end
+
+-- Сетка и рамка зоны. Лежит позади окна, мышь не перехватывает.
+function WindowClass:_buildZoneOverlay()
+    if self._zoneOverlay and self._zoneOverlay.root.Parent then return self._zoneOverlay end
+    local function frame(parent, props)
+        local f = Instance.new("Frame")
+        f.BorderSizePixel = 0
+        f.BackgroundTransparency = 1
+        f.ZIndex = 0
+        for key, value in pairs(props) do f[key] = value end
+        f.Parent = parent
+        return f
+    end
+    local root = frame(self.ScreenGui, {
+        Name = "SafeZoneOverlay", Size = UDim2.new(1, 0, 1, 0), Visible = false,
+    })
+    local overlay = { root = root }
+    for _, name in ipairs({ "top", "bottom", "left", "right" }) do
+        overlay[name] = frame(root, { BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.55 })
+    end
+    for i = 1, 19 do
+        local major = i % 2 == 0
+        local alpha = major and 0.8 or 0.92
+        frame(root, {
+            Position = UDim2.new(i / 20, 0, 0, 0), Size = UDim2.new(0, 1, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = alpha,
+        })
+        frame(root, {
+            Position = UDim2.new(0, 0, i / 20, 0), Size = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = alpha,
+        })
+    end
+    local border = frame(root, {})
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2
+    stroke.Color = (self.Theme and self.Theme.Accent) or Color3.fromRGB(57, 79, 149)
+    stroke.Parent = border
+    overlay.border = border
+    overlay.stroke = stroke
+    self._zoneOverlay = overlay
+    return overlay
+end
+
+function WindowClass:_updateZoneOverlay()
+    local wanted = self._zoneShow or self._zoneFlash
+    if not wanted then
+        if self._zoneOverlay and self._zoneOverlay.root.Parent then self._zoneOverlay.root.Visible = false end
+        return
+    end
+    local overlay = self:_buildZoneOverlay()
+    local x, y, w, h = self:GetSafeZone()
+    local fx, fy, fw, fh = x / 100, y / 100, w / 100, h / 100
+    overlay.top.Position = UDim2.new(0, 0, 0, 0)
+    overlay.top.Size = UDim2.new(1, 0, fy, 0)
+    overlay.bottom.Position = UDim2.new(0, 0, fy + fh, 0)
+    overlay.bottom.Size = UDim2.new(1, 0, 1 - fy - fh, 0)
+    overlay.left.Position = UDim2.new(0, 0, fy, 0)
+    overlay.left.Size = UDim2.new(fx, 0, fh, 0)
+    overlay.right.Position = UDim2.new(fx + fw, 0, fy, 0)
+    overlay.right.Size = UDim2.new(1 - fx - fw, 0, fh, 0)
+    overlay.border.Position = UDim2.new(fx, 0, fy, 0)
+    overlay.border.Size = UDim2.new(fw, 0, fh, 0)
+    if self.Theme and self.Theme.Accent then overlay.stroke.Color = self.Theme.Accent end
+    overlay.root.Visible = true
+end
+
+-- Постоянно показывает сетку (переключатель в настройках).
+function WindowClass:ShowSafeZone(state)
+    self._zoneShow = state and true or false
+    self:_updateZoneOverlay()
+end
+
+-- Показывает сетку на пару секунд, чтобы увидеть, куда сдвинулась зона.
+function WindowClass:FlashSafeZone(seconds)
+    self._zoneFlashToken = (self._zoneFlashToken or 0) + 1
+    local token = self._zoneFlashToken
+    self._zoneFlash = true
+    self:_updateZoneOverlay()
+    task.delay(seconds or 2.5, function()
+        if self._zoneFlashToken == token then
+            self._zoneFlash = false
+            self:_updateZoneOverlay()
+        end
+    end)
+end
+
+function WindowClass:_screenSize()
+    local size = self.ScreenGui and self.ScreenGui.AbsoluteSize
+    if size and size.X > 0 and size.Y > 0 then return size.X, size.Y end
+    local cam = Workspace.CurrentCamera
+    if cam and cam.ViewportSize.X > 0 then return cam.ViewportSize.X, cam.ViewportSize.Y end
+    return 1280, 720
+end
+
+function WindowClass:_windowRect()
+    local gw, gh = self:_screenSize()
+    local p, s = self.MainFrame.Position, self.MainFrame.Size
+    return p.X.Scale * gw + p.X.Offset, p.Y.Scale * gh + p.Y.Offset,
+        s.X.Scale * gw + s.X.Offset, s.Y.Scale * gh + s.Y.Offset
+end
+
+function WindowClass:_shiftWindow(dx, dy, animate)
+    local p = self.MainFrame.Position
+    local target = UDim2.new(p.X.Scale, p.X.Offset + dx, p.Y.Scale, p.Y.Offset + dy)
+    if animate then
+        tween(self.MainFrame, { Position = target }, 0.3)
+    else
+        self.MainFrame.Position = target
+    end
+end
+
+-- ==========================================
+-- СТИЛИ (styles.lua)
+-- Файл styles.lua общий для origin lib и origin new. Для origin lib стиль
+-- задаёт три цвета темы (Background, TopBar, Element) и радиус скругления из
+-- блока Lib. Стиль Original встроен, остальные приходят из файла. Ссылку можно
+-- заменить через getgenv().originLIB_Styles (ссылка или таблица со стилями).
+-- ==========================================
+local STYLES_URL = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/main/screenlib/styles.lua"
+
+originLIB.Styles = {
+    ["Original"] = {
+        Description = "Built-in style.",
+        Lib = { Background = "#121218", TopBar = "#191922", Element = "#1C1C26", CornerRadius = 6 },
+    },
+}
+originLIB.StyleOrder = { "Original" }
+originLIB._styleName = "Original"
+originLIB._styleListeners = {}
+
+function originLIB:RegisterStyle(name, definition)
+    if type(name) ~= "string" or name == "" or type(definition) ~= "table" then return false end
+    self.Styles[name] = definition
+    local known = false
+    for _, existing in ipairs(self.StyleOrder) do
+        if existing == name then known = true end
+    end
+    if not known then table.insert(self.StyleOrder, name) end
+    return true
+end
+
+function originLIB:LoadStyles(source)
+    local payload = source
+    if payload == nil then
+        local env = getgenv and getgenv() or {}
+        payload = env.originLIB_Styles or STYLES_URL
+    end
+    local module = payload
+    if type(payload) == "string" then
+        local body
+        local ok, res = pcall(function() return game:HttpGet(payload) end)
+        if ok and type(res) == "string" and #res > 0 then
+            body = res
+        else
+            local req = request or http_request or (syn and syn.request)
+            if req then
+                local okReq, r = pcall(req, { Url = payload, Method = "GET" })
+                if okReq and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
+            end
+        end
+        if not body or body == "" then
+            warn("[" .. self.Name .. "] styles.lua was not downloaded, only the Original style is available.")
+            return false
+        end
+        local fn, compileError = (loadstring or load)(body)
+        if not fn then
+            warn("[" .. self.Name .. "] styles.lua does not compile: " .. tostring(compileError))
+            return false
+        end
+        local okRun, result = pcall(fn)
+        if not okRun then
+            warn("[" .. self.Name .. "] styles.lua failed: " .. tostring(result))
+            return false
+        end
+        module = result
+    end
+    if type(module) ~= "table" or type(module.Styles) ~= "table" then
+        warn("[" .. self.Name .. "] styles.lua must return a table with Styles.")
+        return false
+    end
+    local added = 0
+    local seen = {}
+    for _, name in ipairs(module.Order or {}) do
+        if self:RegisterStyle(name, module.Styles[name]) then added = added + 1 end
+        seen[name] = true
+    end
+    local extra = {}
+    for name in pairs(module.Styles) do
+        if not seen[name] then table.insert(extra, name) end
+    end
+    table.sort(extra)
+    for _, name in ipairs(extra) do
+        if self:RegisterStyle(name, module.Styles[name]) then added = added + 1 end
+    end
+    return added > 0
+end
+
+local function styleHex(str)
+    if type(str) ~= "string" then return nil end
+    str = str:gsub("^%s*#?", ""):gsub("%s+$", "")
+    if not str:match("^%x%x%x%x%x%x$") then return nil end
+    return Color3.fromRGB(tonumber(str:sub(1, 2), 16), tonumber(str:sub(3, 4), 16), tonumber(str:sub(5, 6), 16))
+end
+
+function originLIB:GetStyle()
+    return self._styleName
+end
+
+function originLIB:GetStyles()
+    return { table.unpack(self.StyleOrder) }
+end
+
+function originLIB:OnStyleChange(fn)
+    table.insert(self._styleListeners, fn)
+    return function()
+        for i, listener in ipairs(self._styleListeners) do
+            if listener == fn then table.remove(self._styleListeners, i) break end
+        end
+    end
+end
+
+-- Применяет цвета и радиус стиля к одному окну.
+function WindowClass:ApplyStyle(name)
+    local definition = originLIB.Styles[name]
+    local lib = definition and definition.Lib
+    if type(lib) ~= "table" then return false end
+    for _, category in ipairs({ "Background", "TopBar", "Element" }) do
+        local color = styleHex(lib[category])
+        if color then self:UpdateThemeColor(category, color) end
+    end
+    local radius = tonumber(lib.CornerRadius)
+    if radius then
+        radius = math.clamp(radius, 0, 12)
+        self._radius = radius
+        for _, corner in ipairs(self.ThemeElements.Corners) do
+            corner.CornerRadius = UDim.new(0, radius)
+        end
+    end
+    return true
+end
+
+-- Применяет стиль ко всем окнам. Возвращает true, если стиль найден.
+function originLIB:SetStyle(name)
+    if not self.Styles[name] then
+        warn("[" .. self.Name .. "] unknown style: " .. tostring(name))
+        return false
+    end
+    self._styleName = name
+    for _, window in ipairs(self.Windows) do window:ApplyStyle(name) end
+    for _, listener in ipairs({ table.unpack(self._styleListeners) }) do
+        safeCall(listener, name)
+    end
+    return true
+end
+
+originLIB:LoadStyles()
+
+-- ==========================================
+-- РЕЖИМ СТРИМЕРА
+-- В origin lib в меню нет ника и аватарки, поэтому здесь это флаг для
+-- скриптов, такой же как в origin new: originLIB:GetStreamerMode(),
+-- originLIB:OnStreamerMode(fn) и originLIB:Mask(text), которая возвращает
+-- скрытое имя, пока режим включён. Переключатель лежит в настройках.
+-- ==========================================
+originLIB._streamer = false
+originLIB._streamerName = "Streamer"
+originLIB._streamerListeners = {}
+
+function originLIB:GetStreamerMode()
+    return self._streamer == true
+end
+
+function originLIB:GetStreamerName()
+    return self._streamerName
+end
+
+function originLIB:SetStreamerName(name)
+    name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then name = "Streamer" end
+    self._streamerName = name
+end
+
+function originLIB:SetStreamerMode(state)
+    state = state and true or false
+    if state == self._streamer then return end
+    self._streamer = state
+    for _, listener in ipairs({ table.unpack(self._streamerListeners) }) do
+        safeCall(listener, state)
+    end
+end
+
+-- Вызывает fn(state) при смене режима. Возвращает функцию отписки.
+function originLIB:OnStreamerMode(fn)
+    table.insert(self._streamerListeners, fn)
+    return function()
+        for i, listener in ipairs(self._streamerListeners) do
+            if listener == fn then table.remove(self._streamerListeners, i) break end
+        end
+    end
+end
+
+function originLIB:Mask(text, replacement)
+    if self._streamer then return replacement or self._streamerName end
+    return text
+end
+
+-- ==========================================
+-- ОБЩИЕ ФУНКЦИИ (functions.lua)
+-- Файл functions.lua общий для origin lib и origin new. При запуске библиотека
+-- скачивает его и добавляет его функции во вкладки (например tab:BindButton).
+-- Свои методы библиотеки не перезаписываются. Ссылку можно заменить через
+-- getgenv().originLIB_Functions (ссылка, таблица или функция Install).
+-- ==========================================
+local FUNCTIONS_URL = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/main/screenlib/functions.lua"
+local FUNCTIONS_API_VERSION = 1
+
+function originLIB:LoadFunctions(source)
+    local payload = source
+    if payload == nil then
+        local env = getgenv and getgenv() or {}
+        payload = env.originLIB_Functions or FUNCTIONS_URL
+    end
+    local module = payload
+    if type(payload) == "string" then
+        local body
+        local ok, res = pcall(function() return game:HttpGet(payload) end)
+        if ok and type(res) == "string" and #res > 0 then
+            body = res
+        else
+            local req = request or http_request or (syn and syn.request)
+            if req then
+                local okReq, r = pcall(req, { Url = payload, Method = "GET" })
+                if okReq and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
+            end
+        end
+        if not body or body == "" then
+            warn("[" .. self.Name .. "] functions.lua was not downloaded, shared functions are unavailable.")
+            return false
+        end
+        local fn, compileError = (loadstring or load)(body)
+        if not fn then
+            warn("[" .. self.Name .. "] functions.lua does not compile: " .. tostring(compileError))
+            return false
+        end
+        local okRun, result = pcall(fn)
+        if not okRun then
+            warn("[" .. self.Name .. "] functions.lua failed: " .. tostring(result))
+            return false
+        end
+        module = result
+    end
+    if type(module) == "function" then module = { Install = module } end
+    if type(module) ~= "table" or type(module.Install) ~= "function" then
+        warn("[" .. self.Name .. "] functions.lua must return a table with Install(api).")
+        return false
+    end
+    local okInstall, defined = pcall(module.Install, {
+        lib = self, Name = self.Name, Version = FUNCTIONS_API_VERSION,
+        Tab = TabClass, Window = WindowClass, safeCall = safeCall,
+    })
+    if not okInstall then
+        warn("[" .. self.Name .. "] functions.lua Install failed: " .. tostring(defined))
+        return false
+    end
+    self.Functions = { Version = module.Version, Defined = defined or {} }
+    return true
+end
+
+originLIB:LoadFunctions()
+
 
 return originLIB
 

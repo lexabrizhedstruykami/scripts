@@ -1,5 +1,5 @@
 --[[ ==========================================================================
-                                 originNEW v1.4
+                                 originNEW v1.5
               Новая UI-библиотека для Roblox с тем же API, что у originLIB
      ==========================================================================
 
@@ -47,6 +47,11 @@
                  Desc = { en = "Lets you fly", ru = "Позволяет летать" } }, cb)
 
   ИСТОРИЯ ИЗМЕНЕНИЙ
+  v1.5
+    [FEATURE] Стили: список Style в настройках, стили лежат в styles.lua
+              (Original и M3 Expressive). Меняются на лету. API: SetStyle,
+              GetStyle, GetStyles, OnStyleChange, RegisterStyle, LoadStyles.
+              Ключ конфига style.
   v1.4
     [FEATURE] Безопасная зона: окно возвращается внутрь зоны, если его
               отпустили за краем. Зона двигается и меняет размер по сетке 5%,
@@ -98,7 +103,7 @@ local UI_LIB_FILE = "originLIB_uilib.txt"
 local RESTART_MESSAGE = "Restart the script to enable other ui lib"
 
 local originNew = {
-    Version = "1.4",
+    Version = "1.5",
     Name = LIB_NAME,
     Windows = {},
     GlobalUnloadTasks = {},
@@ -153,6 +158,28 @@ local C = {
     Error     = Color3.fromRGB(255, 96, 112),
 }
 
+-- ==========================================
+-- СТИЛИ (токены оформления из styles.lua)
+-- STYLE хранит активные скругления, толщину рамок и анимации. Цвета лежат в
+-- самой палитре C: при смене стиля её значения подменяются, а уже созданные
+-- элементы перекрашиваются по таблице "старый цвет, новый цвет".
+-- ==========================================
+local ORIGINAL_PALETTE = {}
+for key, value in pairs(C) do ORIGINAL_PALETTE[key] = value end
+
+local STYLE = {
+    Radius = { Scale = 1, Add = 0, From = 0, Max = 28 },
+    Stroke = { Scale = 1 },
+    Motion = { Speed = 1 },
+}
+
+local function styleRadius(radius)
+    local s = STYLE.Radius
+    if radius >= 99 or radius < (s.From or 0) then return radius end
+    -- Max ограничивает рост, а уже большие радиусы (больше Max) не уменьшаются.
+    return math.min(math.max(s.Max or 28, radius), radius * (s.Scale or 1) + (s.Add or 0))
+end
+
 -- Яркость цвета (0..1). Нужна, чтобы подбирать читаемые цвета под любой акцент.
 local function luminance(c)
     return 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B
@@ -188,10 +215,11 @@ local NOTIF_COLORS = {
 -- УТИЛИТЫ
 -- ==========================================
 local function tween(object, properties, duration, style, direction)
+    local motion = STYLE.Motion
     local info = TweenInfo.new(
-        duration or 0.2,
-        style or Enum.EasingStyle.Quint,
-        direction or Enum.EasingDirection.Out
+        (duration or 0.2) * (motion.Speed or 1),
+        style or motion.EasingEnum or Enum.EasingStyle.Quint,
+        direction or motion.DirectionEnum or Enum.EasingDirection.Out
     )
     local anim = TweenService:Create(object, info, properties)
     anim:Play()
@@ -235,17 +263,33 @@ local function create(class, props, parent)
     return obj
 end
 
+-- Базовый радиус хранится в атрибуте _r, чтобы стиль можно было сменить на лету.
 local function corner(obj, radius)
-    return create("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
+    local c = create("UICorner", { CornerRadius = UDim.new(0, styleRadius(radius)) }, obj)
+    c:SetAttribute("_r", radius)
+    return c
 end
 
+local function isPaletteColor(color)
+    for _, value in pairs(C) do
+        if value == color then return true end
+    end
+    return false
+end
+
+-- Рамки цвета палитры подчиняются стилю (атрибут _t хранит базовую толщину).
+-- Белые рамки окна и курсоров стиль не трогает.
 local function stroke(obj, color, thickness, transparency)
-    return create("UIStroke", {
+    thickness = thickness or 1
+    local flagged = isPaletteColor(color)
+    local s = create("UIStroke", {
         Color = color,
-        Thickness = thickness or 1,
+        Thickness = flagged and thickness * (STYLE.Stroke.Scale or 1) or thickness,
         Transparency = transparency or 0,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     }, obj)
+    if flagged then s:SetAttribute("_t", thickness) end
+    return s
 end
 
 local function padding(obj, l, t, r, b)
@@ -864,7 +908,7 @@ local CFG_ORDER = {
     "autoloadme", "accent", "ToggleKey", "uiscale", "opacity", "resize", "glow",
     "lib", "unlockcur", "fullscreenblur", "fullblurlevel", "language",
     "glass", "glassdark", "glassoffset", "keeponscreen", "safezone",
-    "streamermode", "streamername", "config",
+    "streamermode", "streamername", "style", "config",
 }
 
 local function cfgRead(path)
@@ -3741,6 +3785,17 @@ function Window:BuildSettingsTab()
     streamer = originNew._streamer
     streamerName = originNew._streamerName
 
+    -- Стиль общий для всех окон: из конфига его берёт первое окно.
+    if not originNew._styleInit then
+        originNew._styleInit = true
+        local wanted = saved("style")
+        if wanted and originNew.Styles[wanted] then
+            originNew:SetStyle(wanted)
+        elseif wanted then
+            warn("[origin new] style \"" .. tostring(wanted) .. "\" was not found, using " .. originNew._styleName)
+        end
+    end
+
     remember("accent", toHex(accent))
     remember("ToggleKey", toggleKey.Name)
     remember("uiscale", uiscale)
@@ -3755,6 +3810,7 @@ function Window:BuildSettingsTab()
     remember("safezone", table.concat({ window:GetSafeZone() }, ","))
     remember("streamermode", tostring(originNew._streamer))
     remember("streamername", originNew._streamerName)
+    remember("style", originNew._styleName)
     remember("unlockcur", tostring(unlock))
     remember("fullscreenblur", tostring(fsBlur))
     remember("fullblurlevel", fsLevel)
@@ -3884,6 +3940,25 @@ function Window:BuildSettingsTab()
     end)
 
     tab:Notice("Glass needs graphics quality 8 or higher. Below that the blur does not render, use Fullscreen Blur instead.", "warning")
+
+    -- ===== Style =====
+    tab:Section("Style")
+
+    local styleCtl = tab:Dropdown(
+        { Text = "Style", Desc = {
+            en = "Look of the menu: colors, corner shapes, borders and animations. Styles are loaded from styles.lua.",
+            ru = "Оформление меню: цвета, скругления, рамки и анимации. Стили загружаются из styles.lua.",
+        } },
+        originNew:GetStyles(),
+        originNew._styleName,
+        function(selected)
+            if selected ~= originNew._styleName then originNew:SetStyle(selected) end
+            persist("style", selected)
+        end
+    )
+    loader("style", function(raw)
+        if raw and originNew.Styles[raw] then styleCtl.SetValue(raw) end
+    end)
 
     -- ===== Window position =====
     tab:Section("Window position")
@@ -4384,6 +4459,211 @@ function Window:_shiftWindow(dx, dy, animate)
         self.Holder.Position = target
     end
 end
+
+-- ==========================================
+-- СТИЛИ: загрузка styles.lua и переключение
+-- Файл styles.lua общий для origin lib и origin new. Стиль Original встроен,
+-- остальные приходят из файла. Ссылку можно заменить через
+-- getgenv().originLIB_Styles (ссылка или таблица со стилями).
+-- ==========================================
+local STYLES_URL = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/main/screenlib/styles.lua"
+
+originNew.Styles = {
+    ["Original"] = {
+        Description = "Built-in style.",
+        Colors = {},
+        Radius = { Scale = 1, Add = 0, From = 0, Max = 28 },
+        Stroke = { Scale = 1 },
+        Motion = { Speed = 1, Easing = "Quint", Direction = "Out" },
+        Lib = { Background = "#121218", TopBar = "#191922", Element = "#1C1C26", CornerRadius = 6 },
+    },
+}
+originNew.StyleOrder = { "Original" }
+originNew._styleName = "Original"
+originNew._styleListeners = {}
+
+function originNew:RegisterStyle(name, definition)
+    if type(name) ~= "string" or name == "" or type(definition) ~= "table" then return false end
+    self.Styles[name] = definition
+    local known = false
+    for _, existing in ipairs(self.StyleOrder) do
+        if existing == name then known = true end
+    end
+    if not known then table.insert(self.StyleOrder, name) end
+    return true
+end
+
+-- Скачивает styles.lua (или принимает таблицу { Order, Styles }) и
+-- регистрирует стили. Возвращает true, если хотя бы один стиль добавлен.
+function originNew:LoadStyles(source)
+    local payload = source
+    if payload == nil then
+        local env = getgenv and getgenv() or {}
+        payload = env.originLIB_Styles or STYLES_URL
+    end
+    local module = payload
+    if type(payload) == "string" then
+        local body
+        local ok, res = pcall(function() return game:HttpGet(payload) end)
+        if ok and type(res) == "string" and #res > 0 then
+            body = res
+        else
+            local req = request or http_request or (syn and syn.request)
+            if req then
+                local okReq, r = pcall(req, { Url = payload, Method = "GET" })
+                if okReq and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
+            end
+        end
+        if not body or body == "" then
+            warn("[" .. self.Name .. "] styles.lua was not downloaded, only the Original style is available.")
+            return false
+        end
+        local fn, compileError = (loadstring or load)(body)
+        if not fn then
+            warn("[" .. self.Name .. "] styles.lua does not compile: " .. tostring(compileError))
+            return false
+        end
+        local okRun, result = pcall(fn)
+        if not okRun then
+            warn("[" .. self.Name .. "] styles.lua failed: " .. tostring(result))
+            return false
+        end
+        module = result
+    end
+    if type(module) ~= "table" or type(module.Styles) ~= "table" then
+        warn("[" .. self.Name .. "] styles.lua must return a table with Styles.")
+        return false
+    end
+    local added = 0
+    local seen = {}
+    for _, name in ipairs(module.Order or {}) do
+        if self:RegisterStyle(name, module.Styles[name]) then added = added + 1 end
+        seen[name] = true
+    end
+    local extra = {}
+    for name in pairs(module.Styles) do
+        if not seen[name] then table.insert(extra, name) end
+    end
+    table.sort(extra)
+    for _, name in ipairs(extra) do
+        if self:RegisterStyle(name, module.Styles[name]) then added = added + 1 end
+    end
+    return added > 0
+end
+
+local function colorKey(color)
+    return string.format("%d,%d,%d", math.floor(color.R * 255 + 0.5), math.floor(color.G * 255 + 0.5), math.floor(color.B * 255 + 0.5))
+end
+
+-- Полная палитра стиля: недостающие ключи берутся из Original.
+local function buildPalette(definition)
+    local palette = {}
+    for key, value in pairs(ORIGINAL_PALETTE) do palette[key] = value end
+    for key, hex in pairs(definition.Colors or {}) do
+        local color = parseHex(hex)
+        if color and ORIGINAL_PALETTE[key] then palette[key] = color end
+    end
+    return palette
+end
+
+local COLOR_PROPS = { "BackgroundColor3", "TextColor3", "PlaceholderColor3", "ImageColor3", "ScrollBarImageColor3", "Color" }
+
+-- Меняет цвета палитры у всех элементов под root по таблице map.
+local function recolorTree(root, map)
+    for _, inst in ipairs(root:GetDescendants()) do
+        for _, prop in ipairs(COLOR_PROPS) do
+            local ok, value = pcall(function() return inst[prop] end)
+            if ok and typeof(value) == "Color3" then
+                local new = map[colorKey(value)]
+                if new then pcall(function() inst[prop] = new end) end
+            end
+        end
+    end
+end
+
+local function reshapeTree(root)
+    for _, inst in ipairs(root:GetDescendants()) do
+        local r = inst:GetAttribute("_r")
+        if type(r) == "number" then
+            inst.CornerRadius = UDim.new(0, styleRadius(r))
+        end
+        local t = inst:GetAttribute("_t")
+        if type(t) == "number" then
+            inst.Thickness = t * (STYLE.Stroke.Scale or 1)
+        end
+    end
+end
+
+local function clampNumber(value, default, low, high)
+    value = tonumber(value)
+    if not value then return default end
+    return math.clamp(value, low, high)
+end
+
+function originNew:GetStyle()
+    return self._styleName
+end
+
+function originNew:GetStyles()
+    return { table.unpack(self.StyleOrder) }
+end
+
+-- Вызывает fn(name) при смене стиля. Возвращает функцию отписки.
+function originNew:OnStyleChange(fn)
+    table.insert(self._styleListeners, fn)
+    return function()
+        for i, listener in ipairs(self._styleListeners) do
+            if listener == fn then table.remove(self._styleListeners, i) break end
+        end
+    end
+end
+
+-- Применяет стиль ко всем окнам на лету. Возвращает true, если стиль найден.
+function originNew:SetStyle(name)
+    local definition = self.Styles[name]
+    if not definition then
+        warn("[" .. self.Name .. "] unknown style: " .. tostring(name))
+        return false
+    end
+    local target = buildPalette(definition)
+    local map = {}
+    for key, old in pairs(C) do
+        local new = target[key]
+        if new and colorKey(old) ~= colorKey(new) then map[colorKey(old)] = new end
+    end
+    for key, value in pairs(target) do C[key] = value end
+
+    local radius, strokeDef, motion = definition.Radius or {}, definition.Stroke or {}, definition.Motion or {}
+    STYLE.Radius = {
+        Scale = clampNumber(radius.Scale, 1, 0, 4), Add = clampNumber(radius.Add, 0, -10, 20),
+        From = clampNumber(radius.From, 0, 0, 98), Max = clampNumber(radius.Max, 28, 4, 60),
+    }
+    STYLE.Stroke = { Scale = clampNumber(strokeDef.Scale, 1, 0, 3) }
+    local easing, direction
+    pcall(function() easing = Enum.EasingStyle[motion.Easing] end)
+    pcall(function() direction = Enum.EasingDirection[motion.Direction] end)
+    STYLE.Motion = {
+        Speed = clampNumber(motion.Speed, 1, 0.3, 3),
+        EasingEnum = easing, DirectionEnum = direction,
+    }
+    -- Quint Out и есть стандартная анимация, отдельно её хранить не нужно.
+    if motion.Easing == "Quint" then STYLE.Motion.EasingEnum = nil end
+    if motion.Direction == "Out" then STYLE.Motion.DirectionEnum = nil end
+
+    for _, window in ipairs(self.Windows) do
+        if window.ScreenGui then
+            recolorTree(window.ScreenGui, map)
+            reshapeTree(window.ScreenGui)
+        end
+    end
+    self._styleName = name
+    for _, listener in ipairs({ table.unpack(self._styleListeners) }) do
+        safeCall(listener, name)
+    end
+    return true
+end
+
+originNew:LoadStyles()
 
 -- ==========================================
 -- РЕЖИМ СТРИМЕРА
