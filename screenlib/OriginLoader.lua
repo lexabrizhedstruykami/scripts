@@ -19,8 +19,8 @@
 ]]
 
 local SOURCES = {
-    ["origin lib"] = "https://raw.githubusercontent.com/OWNER/REPO/main/originlib.lua",
-    ["origin new"] = "https://raw.githubusercontent.com/OWNER/REPO/main/OriginNew.lua",
+    ["origin lib"] = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/refs/heads/main/screenlib/originlib.lua",
+    ["origin new"] = "https://github.com/lexabrizhedstruykami/scripts/blob/main/screenlib/OriginNew.lua",
 }
 
 local DEFAULT = "origin lib"
