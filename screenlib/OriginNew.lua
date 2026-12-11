@@ -1,5 +1,5 @@
 --[[ ==========================================================================
-                                 originNEW v1.5
+                                 originNEW v1.6
               Новая UI-библиотека для Roblox с тем же API, что у originLIB
      ==========================================================================
 
@@ -47,6 +47,13 @@
                  Desc = { en = "Lets you fly", ru = "Позволяет летать" } }, cb)
 
   ИСТОРИЯ ИЗМЕНЕНИЙ
+  v1.6
+    [CHANGE]  Enable Blur теперь использует объект UIBlur: блюр лежит на самом
+              окне, работает поверх других меню, без бликов солнца и отставания
+              при быстром движении. Калибровка Glass Y Offset убрана, вместо неё
+              список Blur Strength (Light, Medium, Heavy, ключ glassstrength).
+              Если в клиенте нет UIBlur, работает прежнее стекло из парта.
+              API: window:SetGlassStrength, GetGlassStrength.
   v1.5
     [FEATURE] Стили: список Style в настройках, стили лежат в styles.lua
               (Original и M3 Expressive). Меняются на лету. API: SetStyle,
@@ -103,7 +110,7 @@ local UI_LIB_FILE = "originLIB_uilib.txt"
 local RESTART_MESSAGE = "Restart the script to enable other ui lib"
 
 local originNew = {
-    Version = "1.5",
+    Version = "1.6",
     Name = LIB_NAME,
     Windows = {},
     GlobalUnloadTasks = {},
@@ -907,7 +914,7 @@ local CFG_FILE = "OriginNewGuiSettings.cfg"
 local CFG_ORDER = {
     "autoloadme", "accent", "ToggleKey", "uiscale", "opacity", "resize", "glow",
     "lib", "unlockcur", "fullscreenblur", "fullblurlevel", "language",
-    "glass", "glassdark", "glassoffset", "keeponscreen", "safezone",
+    "glass", "glassdark", "glassstrength", "glassoffset", "keeponscreen", "safezone",
     "streamermode", "streamername", "style", "config",
 }
 
@@ -2435,6 +2442,40 @@ function Window:_setMoreOpen(open)
     end
 end
 
+
+-- ==========================================
+-- UIBLUR: размытие прямо под окном
+-- Новый объект Roblox. Лежит внутри окна, блюрит всё, что нарисовано позади
+-- него, работает поверх других меню и не зависит от камеры, поэтому нет
+-- бликов от солнца, отставания при движении и калибровки. Если в клиенте
+-- класса UIBlur ещё нет, остаётся прежнее стекло из парта.
+-- ==========================================
+local UIBLUR_SUPPORTED = (function()
+    local ok, obj = pcall(Instance.new, "UIBlur")
+    if ok and obj then
+        pcall(function() obj:Destroy() end)
+        return true
+    end
+    return false
+end)()
+local GLASS_STRENGTHS = { "Light", "Medium", "Heavy" }
+
+-- Strength это перечисление. Точное имя enum проверить негде, поэтому ищем
+-- его по слову Blur среди enum клиента и берём пункт Light, Medium или Heavy.
+local function blurStrengthItem(name)
+    local found
+    pcall(function()
+        for _, enum in ipairs(Enum:GetEnums()) do
+            if tostring(enum):find("Blur") then
+                for _, item in ipairs(enum:GetEnumItems()) do
+                    if item.Name == name then found = item return end
+                end
+            end
+        end
+    end)
+    return found or name
+end
+
 -- ===== Стеклянный блюр: парт-стекло под окном + DepthOfField =====
 function originNew:_acquireGlassDOF()
     self._glassUsers = self._glassUsers + 1
@@ -2507,7 +2548,13 @@ function Window:_setGlassActive(active)
     self._glassActive = active
     local bindName = "originNEW_Glass_" .. tostring(self._id)
 
-    if active then
+    if active and UIBLUR_SUPPORTED then
+        local blur = Instance.new("UIBlur")
+        blur.Name = "originNEW_UIBlur"
+        self.UIBlur = blur
+        self:_applyBlurLook()
+        blur.Parent = self.MainFrame
+    elseif active then
         local part = Instance.new("Part")
         part.Name = "originNEW_Glass"
         part.Material = Enum.Material.Glass
@@ -2527,6 +2574,9 @@ function Window:_setGlassActive(active)
             self:_updateGlass()
         end)
         self:_updateGlass()
+    elseif self.UIBlur then
+        self.UIBlur:Destroy()
+        self.UIBlur = nil
     else
         RunService:UnbindFromRenderStep(bindName)
         if self.GlassPart then
@@ -2550,6 +2600,7 @@ end
 
 function Window:SetGlassDark(state)
     self.GlassDark = state and true or false
+    self:_applyBlurLook()
     if self.GlassPart then
         tween(self.GlassPart, {
             Transparency = self.GlassDark and GLASS_PART_TRANSPARENCY or GLASS_CLEAR_TRANSPARENCY,
@@ -2560,6 +2611,31 @@ end
 -- Ручная подстройка по вертикали, если на вашем мониторе стекло сдвинуто.
 function Window:SetGlassOffsetY(px)
     self.GlassOffsetY = tonumber(px) or 0
+end
+
+-- Вид UIBlur: сила (Light, Medium, Heavy) и оттенок ("Glass Darkness").
+function Window:_applyBlurLook()
+    local blur = self.UIBlur
+    if not blur then return end
+    pcall(function() blur.Strength = blurStrengthItem(self.GlassStrength or "Heavy") end)
+    pcall(function()
+        blur.Color = self.GlassDark and Color3.fromRGB(150, 150, 160) or Color3.fromRGB(255, 255, 255)
+    end)
+    pcall(function() blur.Transparency = 0 end)
+end
+
+function Window:SetGlassStrength(name)
+    name = tostring(name or "Heavy")
+    local ok = false
+    for _, item in ipairs(GLASS_STRENGTHS) do
+        if item:lower() == name:lower() then name = item ok = true end
+    end
+    self.GlassStrength = ok and name or "Heavy"
+    self:_applyBlurLook()
+end
+
+function Window:GetGlassStrength()
+    return self.GlassStrength or "Heavy"
 end
 
 -- Свечение вокруг окна (замена "Window Shadow" из originLIB).
@@ -3750,6 +3826,7 @@ function Window:BuildSettingsTab()
     local glass = toBool(saved("glass"), false)
     local glassDark = toBool(saved("glassdark"), true)
     local glassOffset = math.clamp(tonumber(saved("glassoffset")) or 0, -120, 120)
+    local glassStrength = saved("glassstrength") or "Heavy"
     local unlock = toBool(saved("unlockcur"), true)
     local fsBlur = toBool(saved("fullscreenblur"), false)
     local fsLevel = math.clamp(tonumber(saved("fullblurlevel")) or 12, 2, 40)
@@ -3769,6 +3846,7 @@ function Window:BuildSettingsTab()
     window:SetLanguage(language)
     window:SetGlassDark(glassDark)
     window:SetGlassOffsetY(glassOffset)
+    window:SetGlassStrength(glassStrength)
     window:SetGlassEnabled(glass)
     originNew:SetCursorUnlock(unlock)
     originNew:SetBlurSize(fsLevel)
@@ -3806,6 +3884,7 @@ function Window:BuildSettingsTab()
     remember("glass", tostring(glass))
     remember("glassdark", tostring(glassDark))
     remember("glassoffset", glassOffset)
+    remember("glassstrength", glassStrength)
     remember("keeponscreen", tostring(keepOnScreen))
     remember("safezone", table.concat({ window:GetSafeZone() }, ","))
     remember("streamermode", tostring(originNew._streamer))
@@ -3906,8 +3985,8 @@ function Window:BuildSettingsTab()
 
     local glassCtl = tab:Toggle(
         { Text = "Enable Blur", Desc = {
-            en = "Glass mode: the window background turns half transparent and a glass part blurs the scene behind it.",
-            ru = "Стеклянный режим: фон окна становится наполовину прозрачным, а парт из стекла размывает сцену за ним.",
+            en = "Blur mode: the window background turns half transparent and the scene behind it is blurred by the UIBlur object. If your client has no UIBlur yet, a glass part is used instead.",
+            ru = "Режим блюра: фон окна становится наполовину прозрачным, а объект UIBlur размывает всё за окном. Если в клиенте нет UIBlur, используется парт из стекла.",
         } },
         glass,
         function(state)
@@ -3923,23 +4002,40 @@ function Window:BuildSettingsTab()
     end)
     loader("glassdark", function(raw) darkCtl.SetState(toBool(raw, true)) end)
 
-    local offsetCtl = tab:Slider(
-        { Text = "Glass Y Offset", Desc = {
-            en = "If the glass sits too high or too low on your screen, move it with this slider.",
-            ru = "Если стекло на вашем экране выше или ниже окна, сдвиньте его этим ползунком.",
-        } },
-        -120, 120, glassOffset,
-        function(value)
-            window:SetGlassOffsetY(value)
-            persist("glassoffset", value)
-        end
-    )
-    loader("glassoffset", function(raw)
-        local n = tonumber(raw)
-        if n then offsetCtl.SetValue(n) end
-    end)
+    if UIBLUR_SUPPORTED then
+        local strengthCtl = tab:Dropdown(
+            { Text = "Blur Strength", Desc = {
+                en = "How strong the UIBlur is. It sits on the window itself, so there is nothing to calibrate.",
+                ru = "Сила UIBlur. Он лежит на самом окне, поэтому калибровка не нужна.",
+            } },
+            GLASS_STRENGTHS, glassStrength,
+            function(value)
+                window:SetGlassStrength(value)
+                persist("glassstrength", value)
+            end
+        )
+        loader("glassstrength", function(raw)
+            if raw then strengthCtl.SetValue(raw) end
+        end)
+    else
+        local offsetCtl = tab:Slider(
+            { Text = "Glass Y Offset", Desc = {
+                en = "If the glass sits too high or too low on your screen, move it with this slider.",
+                ru = "Если стекло на вашем экране выше или ниже окна, сдвиньте его этим ползунком.",
+            } },
+            -120, 120, glassOffset,
+            function(value)
+                window:SetGlassOffsetY(value)
+                persist("glassoffset", value)
+            end
+        )
+        loader("glassoffset", function(raw)
+            local n = tonumber(raw)
+            if n then offsetCtl.SetValue(n) end
+        end)
 
-    tab:Notice("Glass needs graphics quality 8 or higher. Below that the blur does not render, use Fullscreen Blur instead.", "warning")
+        tab:Notice("Glass needs graphics quality 8 or higher. Below that the blur does not render, use Fullscreen Blur instead.", "warning")
+    end
 
     -- ===== Style =====
     tab:Section("Style")
@@ -4064,7 +4160,7 @@ function Window:BuildSettingsTab()
         elseif selected ~= LIB_NAME then
             originNew:Notify({
                 Title = "UI lib",
-                Content = RESTART_MESSAGE,
+                Content = RESTART_MESSAGE .. " (saved: " .. tostring(originNew:GetUILib()) .. ")",
                 Type = "warning",
                 Duration = 5,
             })
