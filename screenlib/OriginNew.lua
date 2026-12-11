@@ -53,7 +53,10 @@
               при быстром движении. Калибровка Glass Y Offset убрана, вместо неё
               список Blur Strength (Light, Medium, Heavy, ключ glassstrength).
               Если в клиенте нет UIBlur, работает прежнее стекло из парта.
-              API: window:SetGlassStrength, GetGlassStrength.
+              Список Blur Type (UIBlur, UIBlur backdrop, Glass part, ключ glassmode):
+              backdrop кладёт блюр на отдельный Frame позади окна, на случай если
+              клиент не рисует его на CanvasGroup.
+              API: window:SetGlassStrength, GetGlassStrength, SetGlassMode, GetGlassMode.
   v1.5
     [FEATURE] Стили: список Style в настройках, стили лежат в styles.lua
               (Original и M3 Expressive). Меняются на лету. API: SetStyle,
@@ -914,7 +917,7 @@ local CFG_FILE = "OriginNewGuiSettings.cfg"
 local CFG_ORDER = {
     "autoloadme", "accent", "ToggleKey", "uiscale", "opacity", "resize", "glow",
     "lib", "unlockcur", "fullscreenblur", "fullblurlevel", "language",
-    "glass", "glassdark", "glassstrength", "glassoffset", "keeponscreen", "safezone",
+    "glass", "glassdark", "glassstrength", "glassmode", "glassoffset", "keeponscreen", "safezone",
     "streamermode", "streamername", "style", "config",
 }
 
@@ -2459,6 +2462,13 @@ local UIBLUR_SUPPORTED = (function()
     return false
 end)()
 local GLASS_STRENGTHS = { "Light", "Medium", "Heavy" }
+local GLASS_MODES = { "UIBlur", "UIBlur backdrop", "Glass part" }
+local function glassModeKey(name)
+    local key = tostring(name or ""):lower()
+    if key:find("part", 1, true) then return "part" end
+    if key:find("backdrop", 1, true) then return "backdrop" end
+    return "uiblur"
+end
 
 -- Strength это перечисление. Точное имя enum проверить негде, поэтому ищем
 -- его по слову Blur среди enum клиента и берём пункт Light, Medium или Heavy.
@@ -2548,12 +2558,37 @@ function Window:_setGlassActive(active)
     self._glassActive = active
     local bindName = "originNEW_Glass_" .. tostring(self._id)
 
-    if active and UIBLUR_SUPPORTED then
+    if active and UIBLUR_SUPPORTED and self.GlassMode ~= "part" then
         local blur = Instance.new("UIBlur")
         blur.Name = "originNEW_UIBlur"
+        pcall(function() blur.Enabled = true end)
         self.UIBlur = blur
         self:_applyBlurLook()
-        blur.Parent = self.MainFrame
+        local host = self.MainFrame
+        if self.GlassMode == "backdrop" then
+            -- Подложка из обычного Frame позади окна. Блюр лежит на ней, а не на
+            -- CanvasGroup, на случай если клиент не рисует его на группе.
+            local back = Instance.new("Frame")
+            back.Name = "originNEW_BlurBackdrop"
+            back.BackgroundColor3 = C.Bg
+            back.BackgroundTransparency = 0.5
+            back.BorderSizePixel = 0
+            back.Size = UDim2.new(1, 0, 1, 0)
+            back.ZIndex = (self.MainFrame.ZIndex or 1) - 1
+            local radius = UDim.new(0, 14)
+            pcall(function()
+                local c = self.MainFrame:FindFirstChildOfClass("UICorner")
+                if c then radius = c.CornerRadius end
+            end)
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = radius
+            corner.Parent = back
+            back.Parent = self.Holder
+            self.BlurBackdrop = back
+            host = back
+        end
+        blur.Parent = host
+        pcall(function() print("[originNEW] UIBlur in " .. blur:GetFullName()) end)
     elseif active then
         local part = Instance.new("Part")
         part.Name = "originNEW_Glass"
@@ -2577,6 +2612,10 @@ function Window:_setGlassActive(active)
     elseif self.UIBlur then
         self.UIBlur:Destroy()
         self.UIBlur = nil
+        if self.BlurBackdrop then
+            self.BlurBackdrop:Destroy()
+            self.BlurBackdrop = nil
+        end
     else
         RunService:UnbindFromRenderStep(bindName)
         if self.GlassPart then
@@ -2636,6 +2675,25 @@ end
 
 function Window:GetGlassStrength()
     return self.GlassStrength or "Heavy"
+end
+
+-- Тип блюра: UIBlur на окне, UIBlur на отдельной подложке или стекло из парта.
+function Window:SetGlassMode(name)
+    local mode = glassModeKey(name)
+    if mode == "backdrop" and not true then mode = "uiblur" end
+    if not UIBLUR_SUPPORTED then mode = "part" end
+    if mode == self.GlassMode then return end
+    self.GlassMode = mode
+    if self._glassActive then
+        self:_setGlassActive(false)
+        self:_refreshGlass()
+    end
+end
+
+function Window:GetGlassMode()
+    if self.GlassMode == "part" then return "Glass part" end
+    if self.GlassMode == "backdrop" then return "UIBlur backdrop" end
+    return "UIBlur"
 end
 
 -- Свечение вокруг окна (замена "Window Shadow" из originLIB).
@@ -3827,6 +3885,7 @@ function Window:BuildSettingsTab()
     local glassDark = toBool(saved("glassdark"), true)
     local glassOffset = math.clamp(tonumber(saved("glassoffset")) or 0, -120, 120)
     local glassStrength = saved("glassstrength") or "Heavy"
+    local glassMode = saved("glassmode") or "UIBlur"
     local unlock = toBool(saved("unlockcur"), true)
     local fsBlur = toBool(saved("fullscreenblur"), false)
     local fsLevel = math.clamp(tonumber(saved("fullblurlevel")) or 12, 2, 40)
@@ -3847,6 +3906,7 @@ function Window:BuildSettingsTab()
     window:SetGlassDark(glassDark)
     window:SetGlassOffsetY(glassOffset)
     window:SetGlassStrength(glassStrength)
+    window:SetGlassMode(glassMode)
     window:SetGlassEnabled(glass)
     originNew:SetCursorUnlock(unlock)
     originNew:SetBlurSize(fsLevel)
@@ -3885,6 +3945,7 @@ function Window:BuildSettingsTab()
     remember("glassdark", tostring(glassDark))
     remember("glassoffset", glassOffset)
     remember("glassstrength", glassStrength)
+    remember("glassmode", glassMode)
     remember("keeponscreen", tostring(keepOnScreen))
     remember("safezone", table.concat({ window:GetSafeZone() }, ","))
     remember("streamermode", tostring(originNew._streamer))
@@ -4016,6 +4077,30 @@ function Window:BuildSettingsTab()
         )
         loader("glassstrength", function(raw)
             if raw then strengthCtl.SetValue(raw) end
+        end)
+
+        local modeCtl = tab:Dropdown(
+            { Text = "Blur Type", Desc = {
+                en = "If the blur does not show, try UIBlur backdrop, then Glass part. Glass part needs Glass Y Offset below.",
+                ru = "Если блюра не видно, попробуйте UIBlur backdrop, потом Glass part. Для Glass part нужен Glass Y Offset ниже.",
+            } },
+            GLASS_MODES, window:GetGlassMode(),
+            function(value)
+                window:SetGlassMode(value)
+                persist("glassmode", window:GetGlassMode())
+            end
+        )
+        loader("glassmode", function(raw)
+            if raw then modeCtl.SetValue(raw) end
+        end)
+
+        local offsetCtl2 = tab:Slider("Glass Y Offset (Glass part only)", -120, 120, glassOffset, function(value)
+            window:SetGlassOffsetY(value)
+            persist("glassoffset", value)
+        end)
+        loader("glassoffset", function(raw)
+            local n = tonumber(raw)
+            if n then offsetCtl2.SetValue(n) end
         end)
     else
         local offsetCtl = tab:Slider(
