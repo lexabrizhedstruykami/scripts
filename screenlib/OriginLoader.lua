@@ -1,5 +1,5 @@
 --[[
-  OriginLoader
+  OriginLoader v2.0
   Загружает ту библиотеку интерфейса, которую игрок выбрал в настройках
   ("UI lib" в настройках обеих библиотек).
 
@@ -10,17 +10,32 @@
     4. origin lib по умолчанию
 
   Использование
-    local lib = loadstring(game:HttpGet("URL_К_OriginLoader.lua"))()
+    local lib = loadstring(game:HttpGet("https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/main/screenlib/OriginLoader.lua"))()
     local window = lib:Window({ Title = "My Hub" })
 
-  Замените OWNER/REPO ниже на свои (raw-адреса файлов в репозитории) или
-  задайте ссылки до загрузки через getgenv().originLIB_Sources.
-  Загрузчик пишет в консоль, какую библиотеку и откуда он грузит.
+  Ссылки на библиотеки уже вписаны (репозиторий lexabrizhedstruykami/scripts,
+  папка screenlib). Чтобы взять другие, задайте до загрузки
+  getgenv().originLIB_Base = "https://.../screenlib/" или
+  getgenv().originLIB_Sources = { ["origin new"] = "https://.../OriginNew.lua" }.
+
+  Загрузчик пишет в консоль свою версию, выбранную библиотеку и её версию. Если
+  в консоли нет строки "[OriginLoader] v2.0", у вас запущена старая копия
+  загрузчика (GitHub raw кеширует файлы до пяти минут, к ссылке добавляется
+  параметр, чтобы обойти кеш).
 ]]
 
+local LOADER_VERSION = "2.0"
+local BASE = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/main/screenlib/"
+pcall(function()
+    local custom = getgenv().originLIB_Base
+    if type(custom) == "string" and custom ~= "" then
+        BASE = custom:sub(-1) == "/" and custom or (custom .. "/")
+    end
+end)
+
 local SOURCES = {
-    ["origin lib"] = "https://raw.githubusercontent.com/lexabrizhedstruykami/scripts/refs/heads/main/screenlib/originlib.lua",
-    ["origin new"] = "https://github.com/lexabrizhedstruykami/scripts/blob/main/screenlib/OriginNew.lua",
+    ["origin lib"] = BASE .. "originlib.lua",
+    ["origin new"] = BASE .. "OriginNew.lua",
 }
 
 local DEFAULT = "origin lib"
@@ -85,10 +100,18 @@ local function download(url)
     error("download failed: " .. tostring(body), 0)
 end
 
+-- Параметр в ссылке не даёт получить из кеша старую копию файла.
+local function bust(url)
+    if url:find("?", 1, true) then return url end
+    return url .. "?v=" .. tostring(os.time())
+end
+
+print("[OriginLoader] v" .. LOADER_VERSION)
+
 local function fetchLib(name)
     print("[OriginLoader] " .. name .. " (from " .. tostring(origin) .. ") <- " .. tostring(SOURCES[name]))
     local ok, lib = pcall(function()
-        local fn, compileError = loadstring(download(SOURCES[name]))
+        local fn, compileError = (loadstring or load)(download(bust(SOURCES[name])))
         if not fn then error("compile error: " .. tostring(compileError), 0) end
         return fn()
     end)
@@ -100,6 +123,7 @@ local function fetchLib(name)
         warn("[OriginLoader] The link for '" .. name .. "' returned '" .. tostring(lib.Name)
             .. "'. Check the SOURCES table.")
     end
+    print("[OriginLoader] loaded " .. name .. " v" .. tostring(lib.Version))
     return lib
 end
 
@@ -108,6 +132,9 @@ if not lib and choice ~= DEFAULT then
     warn("[OriginLoader] Falling back to '" .. DEFAULT .. "'.")
     origin = "fallback"
     lib = fetchLib(DEFAULT)
+    if lib then
+        warn("[OriginLoader] '" .. choice .. "' did not load, so '" .. DEFAULT .. "' is running instead.")
+    end
 end
 if not lib then
     error("[OriginLoader] Library failed to load. Check the links in SOURCES.")
