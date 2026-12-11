@@ -31,7 +31,9 @@
               при быстром движении. Слайдер Glass Y Offset и предупреждение про
               графику показываются только если в клиенте нет UIBlur. Новый
               список Blur Strength (Light, Medium, Heavy).
-              API: window:SetGlassStrength, GetGlassStrength.
+              Список Blur Type (UIBlur или Glass part) переключает на старое
+              стекло вручную, калибровка Glass Y Offset нужна только ему.
+              API: window:SetGlassStrength, GetGlassStrength, SetGlassMode, GetGlassMode.
 
   v5.9
     [FEATURE] Стили: список Style в настройках, стили лежат в styles.lua
@@ -1264,6 +1266,13 @@ local UIBLUR_SUPPORTED = (function()
     return false
 end)()
 local GLASS_STRENGTHS = { "Light", "Medium", "Heavy" }
+local GLASS_MODES = { "UIBlur", "Glass part" }
+local function glassModeKey(name)
+    local key = tostring(name or ""):lower()
+    if key:find("part", 1, true) then return "part" end
+    if key:find("backdrop", 1, true) then return "backdrop" end
+    return "uiblur"
+end
 
 -- Strength это перечисление. Точное имя enum проверить негде, поэтому ищем
 -- его по слову Blur среди enum клиента и берём пункт Light, Medium или Heavy.
@@ -1350,12 +1359,14 @@ function WindowClass:_setGlassActive(active)
 
     local bindName = "originLIB_Glass_" .. tostring(self._id)
 
-    if active and UIBLUR_SUPPORTED then
+    if active and UIBLUR_SUPPORTED and self.GlassMode ~= "part" then
         local blur = Instance.new("UIBlur")
         blur.Name = "originLIB_UIBlur"
+        pcall(function() blur.Enabled = true end)
         self.UIBlur = blur
         self:_applyBlurLook()
         blur.Parent = self.MainFrame
+        pcall(function() print("[originLIB] UIBlur in " .. blur:GetFullName()) end)
     elseif active then
         local part = Instance.new("Part")
         part.Name = "originLIB_Glass"
@@ -1450,6 +1461,25 @@ end
 
 function WindowClass:GetGlassStrength()
     return self.GlassStrength or "Heavy"
+end
+
+-- Тип блюра: UIBlur на окне, UIBlur на отдельной подложке или стекло из парта.
+function WindowClass:SetGlassMode(name)
+    local mode = glassModeKey(name)
+    if mode == "backdrop" and not false then mode = "uiblur" end
+    if not UIBLUR_SUPPORTED then mode = "part" end
+    if mode == self.GlassMode then return end
+    self.GlassMode = mode
+    if self._glassActive then
+        self:_setGlassActive(false)
+        self:_refreshGlass()
+    end
+end
+
+function WindowClass:GetGlassMode()
+    if self.GlassMode == "part" then return "Glass part" end
+    if self.GlassMode == "backdrop" then return "UIBlur backdrop" end
+    return "UIBlur"
 end
 
 function WindowClass:SetGlassEnabled(state)
@@ -1716,6 +1746,12 @@ function WindowClass:BuildSettingsTab()
         -- UIBlur лежит на самом окне, калибровка не нужна.
         settingsTab:Dropdown("Blur Strength", GLASS_STRENGTHS, "Heavy", function(value)
             self:SetGlassStrength(value)
+        end)
+        settingsTab:Dropdown("Blur Type", GLASS_MODES, "UIBlur", function(value)
+            self:SetGlassMode(value)
+        end)
+        settingsTab:Slider("Glass Y Offset (Glass part only)", -120, 120, 0, function(val)
+            self:SetGlassOffsetY(val)
         end)
     else
         -- Запасной вариант, если стекло всё же не совпало с окном по вертикали.
