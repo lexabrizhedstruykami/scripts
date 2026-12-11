@@ -50,6 +50,7 @@
     ToggleSettings, IsSettingsOpen, SetSettingsIcon(spec, tint)
 
   ИСТОРИЯ ИЗМЕНЕНИЙ
+  v1.1  Блюр окна на объекте UIBlur, как в origin new v1.6.
   v1.0  Первая версия, основана на origin new v1.5.
 ]]
 
@@ -68,7 +69,7 @@ local UI_LIB_FILE = "originLIB_uilib.txt"
 local RESTART_MESSAGE = "Restart the script to enable other ui lib"
 
 local originNew = {
-    Version = "1.0",
+    Version = "1.1",
     Name = LIB_NAME,
     Windows = {},
     GlobalUnloadTasks = {},
@@ -2557,6 +2558,40 @@ function Window:_setMoreOpen(open)
     end
 end
 
+
+-- ==========================================
+-- UIBLUR: размытие прямо под окном
+-- Новый объект Roblox. Лежит внутри окна, блюрит всё, что нарисовано позади
+-- него, работает поверх других меню и не зависит от камеры, поэтому нет
+-- бликов от солнца, отставания при движении и калибровки. Если в клиенте
+-- класса UIBlur ещё нет, остаётся прежнее стекло из парта.
+-- ==========================================
+local UIBLUR_SUPPORTED = (function()
+    local ok, obj = pcall(Instance.new, "UIBlur")
+    if ok and obj then
+        pcall(function() obj:Destroy() end)
+        return true
+    end
+    return false
+end)()
+local GLASS_STRENGTHS = { "Light", "Medium", "Heavy" }
+
+-- Strength это перечисление. Точное имя enum проверить негде, поэтому ищем
+-- его по слову Blur среди enum клиента и берём пункт Light, Medium или Heavy.
+local function blurStrengthItem(name)
+    local found
+    pcall(function()
+        for _, enum in ipairs(Enum:GetEnums()) do
+            if tostring(enum):find("Blur") then
+                for _, item in ipairs(enum:GetEnumItems()) do
+                    if item.Name == name then found = item return end
+                end
+            end
+        end
+    end)
+    return found or name
+end
+
 -- ===== Стеклянный блюр: парт-стекло под окном + DepthOfField =====
 function originNew:_acquireGlassDOF()
     self._glassUsers = self._glassUsers + 1
@@ -2629,7 +2664,13 @@ function Window:_setGlassActive(active)
     self._glassActive = active
     local bindName = "originPORTABLE_Glass_" .. tostring(self._id)
 
-    if active then
+    if active and UIBLUR_SUPPORTED then
+        local blur = Instance.new("UIBlur")
+        blur.Name = "originPORTABLE_UIBlur"
+        self.UIBlur = blur
+        self:_applyBlurLook()
+        blur.Parent = self.MainFrame
+    elseif active then
         local part = Instance.new("Part")
         part.Name = "originPORTABLE_Glass"
         part.Material = Enum.Material.Glass
@@ -2649,6 +2690,9 @@ function Window:_setGlassActive(active)
             self:_updateGlass()
         end)
         self:_updateGlass()
+    elseif self.UIBlur then
+        self.UIBlur:Destroy()
+        self.UIBlur = nil
     else
         RunService:UnbindFromRenderStep(bindName)
         if self.GlassPart then
@@ -2672,6 +2716,7 @@ end
 
 function Window:SetGlassDark(state)
     self.GlassDark = state and true or false
+    self:_applyBlurLook()
     if self.GlassPart then
         tween(self.GlassPart, {
             Transparency = self.GlassDark and GLASS_PART_TRANSPARENCY or GLASS_CLEAR_TRANSPARENCY,
@@ -2682,6 +2727,31 @@ end
 -- Ручная подстройка по вертикали, если на вашем мониторе стекло сдвинуто.
 function Window:SetGlassOffsetY(px)
     self.GlassOffsetY = tonumber(px) or 0
+end
+
+-- Вид UIBlur: сила (Light, Medium, Heavy) и оттенок ("Glass Darkness").
+function Window:_applyBlurLook()
+    local blur = self.UIBlur
+    if not blur then return end
+    pcall(function() blur.Strength = blurStrengthItem(self.GlassStrength or "Heavy") end)
+    pcall(function()
+        blur.Color = self.GlassDark and Color3.fromRGB(150, 150, 160) or Color3.fromRGB(255, 255, 255)
+    end)
+    pcall(function() blur.Transparency = 0 end)
+end
+
+function Window:SetGlassStrength(name)
+    name = tostring(name or "Heavy")
+    local ok = false
+    for _, item in ipairs(GLASS_STRENGTHS) do
+        if item:lower() == name:lower() then name = item ok = true end
+    end
+    self.GlassStrength = ok and name or "Heavy"
+    self:_applyBlurLook()
+end
+
+function Window:GetGlassStrength()
+    return self.GlassStrength or "Heavy"
 end
 
 -- Свечение вокруг окна (замена "Window Shadow" из originLIB).
